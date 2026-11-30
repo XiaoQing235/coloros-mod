@@ -16,6 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: 1c5cd106376893914f7ff1db220ff100f8209c31
           persist-credentials: false
 
       - uses: actions/setup-java@v4
@@ -45,12 +46,12 @@ jobs:
           apk="app/build/outputs/apk/release/app-release.apk"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk"
           mkdir -p artifacts
-          cp "$apk" artifacts/ColorOSMod-1.7.5-recents-neutral-v4-release.apk
+          cp "$apk" artifacts/ColorOSMod-1.7.5-recents-neutral-v5-release.apk
           (cd artifacts && sha256sum *.apk > SHA256SUMS)
 
       - uses: actions/upload-artifact@v4
         with:
-          name: coloros-mod-recents-neutral-v4
+          name: coloros-mod-recents-neutral-v5
           path: artifacts/
           if-no-files-found: error
           retention-days: 1
