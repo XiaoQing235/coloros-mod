@@ -1,0 +1,88 @@
+name: Settings fixes APK verification
+
+on:
+  push:
+    branches: [ci/settings-fixes-test]
+    paths: [.github/workflows/settings-fixes-test.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    if: github.repository == 'XiaoQing235/coloros-mod'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: xposed-status
+            ref: 9f46d7e952965f3cdb17b9df85fbb9443ad1b599
+          - id: back-scroll
+            ref: a36256ba0ad9ec2977e78b977feb3e5464ce1ccd
+          - id: manager-launcher
+            ref: acc835062496351b4dc79549a190869e6fe27a0d
+          - id: integrated-v5
+            ref: 55474249d2f3f2221238d8c24695f66d61365106
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+
+      - name: Check source revision
+        env:
+          EXPECTED: ${{ matrix.ref }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools platforms;android-37.0 build-tools;36.0.0 ndk;21.4.7075529 cmake;3.22.1
+          log-accepted-android-sdk-licenses: false
+
+      - name: Run unit tests and compile Debug
+        if: matrix.id != 'integrated-v5'
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
+
+      - name: Build Release with an ephemeral test certificate
+        if: matrix.id == 'integrated-v5'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          cert_dir="$(mktemp -d "$RUNNER_TEMP/recents-sign.XXXXXX")"
+          trap 'rm -rf "$cert_dir"' EXIT
+          password="$(openssl rand -hex 20)"
+          keytool -genkeypair -noprompt -storetype PKCS12 -keystore "$cert_dir/recents.p12" \
+            -alias recents-test -keyalg RSA -keysize 2048 -validity 365 \
+            -dname "CN=ColorOS Mod Recents Test" -storepass "$password" -keypass "$password"
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=recents-test\nkeyPassword=%s\n' \
+            "$cert_dir/recents.p12" "$password" "$password" > "$cert_dir/signing.properties"
+          ANDROID_SIGNING_PROPERTIES="$cert_dir/signing.properties" ./gradlew --no-daemon :app:assembleRelease
+          apk="app/build/outputs/apk/release/app-release.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk"
+          mkdir -p artifacts
+          cp "$apk" artifacts/ColorOSMod-1.7.5-v5-settings-fixes-release.apk
+          (cd artifacts && sha256sum *.apk > SHA256SUMS)
+          {
+            echo 'V5 base: 1c5cd106376893914f7ff1db220ff100f8209c31'
+            echo 'Status fix: 9f46d7e952965f3cdb17b9df85fbb9443ad1b599'
+            echo 'Back scroll fix: a36256ba0ad9ec2977e78b977feb3e5464ce1ccd'
+            echo 'Manager launcher fix: acc835062496351b4dc79549a190869e6fe27a0d'
+            echo 'Integrated source: 55474249d2f3f2221238d8c24695f66d61365106'
+            git rev-parse 'HEAD^{tree}'
+          } > artifacts/SOURCES.txt
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.id == 'integrated-v5'
+        with:
+          name: coloros-mod-v5-settings-fixes
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 1
