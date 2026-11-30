@@ -1635,6 +1635,28 @@ public final class LauncherHooks {
     }
 
     public static void hookRecentsBackgroundTransparent(final XC_LoadPackage.LoadPackageParam lpparam) {
+        // Overview also colors a separate, full-screen ScrimView via WorkspaceStateTransitionAnimation.
+        // Hook it independently of OplusOverviewScrim; leave wallpaper blur and other states alone.
+        try {
+            ClassLoader cl = lpparam.classLoader;
+            Class<?> launcherClass = XposedHelpers.findClass(
+                    "com.android.launcher3.Launcher", cl);
+            XposedHelpers.findAndHookDeclaredMethod(
+                    "com.android.launcher3.uioverrides.states.OverviewState", cl,
+                    "getWorkspaceScrimColor", launcherClass, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (readBool(KEY_RECENTS_BG_TRANSPARENT_ENABLED, false)
+                                    && param.thisObject == launcherOverviewState(cl)) {
+                                param.setResult(Color.TRANSPARENT);
+                            }
+                        }
+                    });
+            log("HOOK OK launcher OverviewState#getWorkspaceScrimColor (transparent recents bg)");
+        } catch (Throwable t) {
+            log("HOOK FAIL launcher recents workspace scrim: " + Log.getStackTraceString(t));
+        }
+
         final Class<?> overviewScrimClass;
         try {
             overviewScrimClass = XposedHelpers.findClass(
