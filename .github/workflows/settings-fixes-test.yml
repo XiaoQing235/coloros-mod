@@ -46,12 +46,9 @@ jobs:
           packages: platform-tools platforms;android-37.0 build-tools;36.0.0 ndk;21.4.7075529 cmake;3.22.1
           log-accepted-android-sdk-licenses: false
 
-      - name: Run unit tests and compile Debug
-        if: matrix.id != 'integrated-v5'
-        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
-
-      - name: Build Release with an ephemeral test certificate
-        if: matrix.id == 'integrated-v5'
+      - name: Build with an ephemeral test certificate
+        env:
+          BUILD_KIND: ${{ matrix.id }}
         shell: bash
         run: |
           set -euo pipefail
@@ -64,7 +61,12 @@ jobs:
             -dname "CN=ColorOS Mod Recents Test" -storepass "$password" -keypass "$password"
           printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=recents-test\nkeyPassword=%s\n' \
             "$cert_dir/recents.p12" "$password" "$password" > "$cert_dir/signing.properties"
-          ANDROID_SIGNING_PROPERTIES="$cert_dir/signing.properties" ./gradlew --no-daemon :app:assembleRelease
+          export ANDROID_SIGNING_PROPERTIES="$cert_dir/signing.properties"
+          if [ "$BUILD_KIND" != integrated-v5 ]; then
+            ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
+            exit
+          fi
+          ./gradlew --no-daemon :app:assembleRelease
           apk="app/build/outputs/apk/release/app-release.apk"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk"
           mkdir -p artifacts
