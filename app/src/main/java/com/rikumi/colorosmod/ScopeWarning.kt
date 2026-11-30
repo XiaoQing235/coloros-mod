@@ -64,7 +64,7 @@ internal fun ScopeWarningCard() {
                 if (!opening) {
                     opening = true
                     scope.launch {
-                        try { withContext(Dispatchers.IO) { launchApp(context, lsposedLaunchCmd()) } }
+                        try { ManagerLauncher.open(context, ManagerLauncher.Kind.XPOSED) }
                         finally { opening = false }
                     }
                 }
