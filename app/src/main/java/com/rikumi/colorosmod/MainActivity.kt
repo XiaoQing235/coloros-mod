@@ -42,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -688,14 +689,6 @@ private val SLIDER_GROUP_HINT = R.string.ui_slider_hint
 // 主开关"启用模块"切换动画的时长(ms): 先更新 UI 播放动画, 动画结束后才落盘设置。
 private const val MASTER_TOGGLE_ANIM_MS = 350L
 
-internal fun parentSettingsPage(id: String?): String? = when (id) {
-    HIDDEN_LAUNCHER_APPS_ID -> "hidden_apps"
-    NAVIGATION_APPS_ID -> "navigation"
-    FONT_APPS_ID -> "system_fonts"
-    LICENSES_PAGE -> ABOUT_PAGE
-    else -> if (id?.startsWith("wifi_bssid:") == true) "storage" else null
-}
-
 @Composable
 fun SettingsScreen(resumeRequest: Int = 0) {
     val missingScopes = rememberMissingScopes(resumeRequest)
@@ -727,8 +720,9 @@ fun SettingsScreen(resumeRequest: Int = 0) {
 
     var masterOverride by remember { mutableStateOf<MasterOverride?>(null) }
 
-    // 当前打开的分类 id; null 表示停在首页。
-    var openCategoryId by remember { mutableStateOf<String?>(null) }
+    val navigator = rememberSettingsNavigator()
+    // Keep the state holder above the phone/tablet layout switch.
+    val pageStates = rememberSaveableStateHolder()
 
     // 主开关: scope = null 作用于全部功能(首页), 否则只作用于该分类的设置项。
     val onMasterChange: (String?, Boolean) -> Unit = { targetScope, target ->
@@ -780,7 +774,7 @@ fun SettingsScreen(resumeRequest: Int = 0) {
     }
 
     val isTablet = LocalConfiguration.current.screenWidthDp >= TABLET_MIN_WIDTH_DP
-    val navigate: (String?) -> Unit = { openCategoryId = it }
+    val openCategoryId = navigator.entries.last().route
 
     if (isTablet) {
         val cutout = ComposeWindowInsets.displayCutout
@@ -802,23 +796,25 @@ fun SettingsScreen(resumeRequest: Int = 0) {
                     .weight(TABLET_LEFT_PANE_WEIGHT)
                     .fillMaxHeight(),
             ) {
-                HomeScreen(
-                    cardStyle = cardStyle,
-                    bannerCache = bannerCache,
-                    missingScopes = missingScopes,
-                    masterChecked = masterOverride.valueFor(null) ?: anyEnabled,
-                    onMasterChange = { onMasterChange(null, it) },
-                    // 桌面设置是右栏默认页, 点击它回到 null 以保持返回键能退出。
-                    onOpenCategory = { id -> navigate(if (id == "desktop") null else id) },
-                    selectedCategoryId = when (openCategoryId) {
-                        HIDDEN_LAUNCHER_APPS_ID -> "hidden_apps"
-                        NAVIGATION_APPS_ID -> "navigation"
-                        FONT_APPS_ID -> "system_fonts"
-                        LICENSES_PAGE -> ABOUT_PAGE
-                        else -> if (openCategoryId?.startsWith("wifi_bssid:") == true) "storage" else openCategoryId ?: "desktop"
-                    },
-                    showRestartMenu = false,
-                )
+                pageStates.SaveableStateProvider(SettingsPageEntry.HOME_ID) {
+                    HomeScreen(
+                        cardStyle = cardStyle,
+                        bannerCache = bannerCache,
+                        missingScopes = missingScopes,
+                        masterChecked = masterOverride.valueFor(null) ?: anyEnabled,
+                        onMasterChange = { onMasterChange(null, it) },
+                        // 桌面设置是右栏默认页, 点击它回到 null 以保持返回键能退出。
+                        onOpenCategory = { id -> navigator.openCategory(if (id == "desktop") null else id) },
+                        selectedCategoryId = when (openCategoryId) {
+                            HIDDEN_LAUNCHER_APPS_ID -> "hidden_apps"
+                            NAVIGATION_APPS_ID -> "navigation"
+                            FONT_APPS_ID -> "system_fonts"
+                            LICENSES_PAGE -> ABOUT_PAGE
+                            else -> if (openCategoryId?.startsWith("wifi_bssid:") == true) "storage" else openCategoryId ?: "desktop"
+                        },
+                        showRestartMenu = false,
+                    )
+                }
             }
             Box(
                 Modifier
@@ -828,16 +824,17 @@ fun SettingsScreen(resumeRequest: Int = 0) {
             )
             Column(Modifier.weight(TABLET_RIGHT_PANE_WEIGHT).fillMaxHeight()) {
                 CompositionLocalProvider(LocalSettingsTitlePadding provides SETTINGS_GROUP_TITLE_START) {
-                    SettingsPageHost(openCategoryId, onBackCompleted = { openCategoryId = it }) { targetId ->
+                    SettingsPageHost(navigator, pageStates, tablet = true) { entry ->
                         DetailPane(
-                            targetId = targetId ?: "desktop",
+                            targetId = entry.route ?: "desktop",
                             ctx = ctx,
                             prefs = prefs,
                             version = version,
                             masterOverride = masterOverride,
                             onMasterChange = onMasterChange,
                             onItemChanged = { version++ },
-                            navigate = navigate,
+                            onBack = { navigator.pop(entry.id) },
+                            onOpenPage = { navigator.push(entry.id, it) },
                             showBack = false,
                         )
                     }
@@ -845,7 +842,8 @@ fun SettingsScreen(resumeRequest: Int = 0) {
             }
         }
     } else {
-        SettingsPageHost(openCategoryId, onBackCompleted = { openCategoryId = it }) { targetId ->
+        SettingsPageHost(navigator, pageStates, tablet = false) { entry ->
+            val targetId = entry.route
             if (targetId == null) {
                 val anyEnabled = remember(version) {
                     CATEGORIES.any { c -> c.items.masterItems.any { it.isEnabledInMaster(prefs) } }
@@ -856,7 +854,7 @@ fun SettingsScreen(resumeRequest: Int = 0) {
                     missingScopes = missingScopes,
                     masterChecked = masterOverride.valueFor(null) ?: anyEnabled,
                     onMasterChange = { onMasterChange(null, it) },
-                    onOpenCategory = navigate,
+                    onOpenCategory = { id -> navigator.openCategory(id, entry.id) },
                 )
             } else {
                 DetailPane(
@@ -867,7 +865,8 @@ fun SettingsScreen(resumeRequest: Int = 0) {
                     masterOverride = masterOverride,
                     onMasterChange = onMasterChange,
                     onItemChanged = { version++ },
-                    navigate = navigate,
+                    onBack = { navigator.pop(entry.id) },
+                    onOpenPage = { navigator.push(entry.id, it) },
                 )
             }
         }
@@ -884,20 +883,21 @@ private fun DetailPane(
     masterOverride: MasterOverride?,
     onMasterChange: (String?, Boolean) -> Unit,
     onItemChanged: () -> Unit,
-    navigate: (String?) -> Unit,
+    onBack: () -> Unit,
+    onOpenPage: (String) -> Unit,
     showBack: Boolean = true,
 ) {
     when (targetId) {
-        ABOUT_PAGE -> AboutScreen(onBack = { navigate(null) }, onOpenLicenses = { navigate(LICENSES_PAGE) }, showBack = showBack)
-        LICENSES_PAGE -> OpenSourceScreen(onBack = { navigate(ABOUT_PAGE) })
-        HIDDEN_LAUNCHER_APPS_ID -> HiddenAppsScreen(context = ctx, onBack = { navigate("hidden_apps") })
-        NAVIGATION_APPS_ID -> HiddenAppsScreen(context = ctx, onBack = { navigate("navigation") }, navigationApplications = true)
-        FONT_APPS_ID -> HiddenAppsScreen(context = ctx, onBack = { navigate("system_fonts") }, fontApplications = true)
-        DISABLED_APPS_ID -> DisabledAppsScreen(ctx = ctx, onBack = { navigate(null) }, showBack = showBack)
-        HIDDEN_NOTIFICATIONS_ID -> HiddenNotificationsScreen(ctx = ctx, onBack = { navigate(null) }, showBack = showBack)
+        ABOUT_PAGE -> AboutScreen(onBack = onBack, onOpenLicenses = { onOpenPage(LICENSES_PAGE) }, showBack = showBack)
+        LICENSES_PAGE -> OpenSourceScreen(onBack = onBack)
+        HIDDEN_LAUNCHER_APPS_ID -> HiddenAppsScreen(context = ctx, onBack = onBack)
+        NAVIGATION_APPS_ID -> HiddenAppsScreen(context = ctx, onBack = onBack, navigationApplications = true)
+        FONT_APPS_ID -> HiddenAppsScreen(context = ctx, onBack = onBack, fontApplications = true)
+        DISABLED_APPS_ID -> DisabledAppsScreen(ctx = ctx, onBack = onBack, showBack = showBack)
+        HIDDEN_NOTIFICATIONS_ID -> HiddenNotificationsScreen(ctx = ctx, onBack = onBack, showBack = showBack)
         else -> {
             if (targetId.startsWith("wifi_bssid:")) {
-                WifiBssidDetailScreen(ctx, android.net.Uri.decode(targetId.removePrefix("wifi_bssid:")), onBack = { navigate("storage") })
+                WifiBssidDetailScreen(ctx, android.net.Uri.decode(targetId.removePrefix("wifi_bssid:")), onBack = onBack)
                 return
             }
             val category = CATEGORIES.firstOrNull { it.id == targetId } ?: return
@@ -912,11 +912,11 @@ private fun DetailPane(
                 masterChecked = override ?: anyEnabled,
                 onMasterChange = { onMasterChange(category.id, it) },
                 onItemChanged = onItemChanged,
-                onBack = { navigate(null) },
-                onOpenHiddenApps = { navigate(HIDDEN_LAUNCHER_APPS_ID) },
-                onOpenNavigationApps = { navigate(NAVIGATION_APPS_ID) },
-                onOpenFontApps = { navigate(FONT_APPS_ID) },
-                onOpenWifi = { navigate("wifi_bssid:" + android.net.Uri.encode(it)) },
+                onBack = onBack,
+                onOpenHiddenApps = { onOpenPage(HIDDEN_LAUNCHER_APPS_ID) },
+                onOpenNavigationApps = { onOpenPage(NAVIGATION_APPS_ID) },
+                onOpenFontApps = { onOpenPage(FONT_APPS_ID) },
+                onOpenWifi = { onOpenPage("wifi_bssid:" + android.net.Uri.encode(it)) },
                 showBack = showBack,
             )
         }
