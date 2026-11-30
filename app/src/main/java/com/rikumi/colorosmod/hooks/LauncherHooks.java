@@ -1896,14 +1896,7 @@ public final class LauncherHooks {
                             p.setResult(null);
                             Bitmap image = (Bitmap) p.args[0];
                             if (image == null || image.isRecycled()) return;
-                            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
-                                Context launcher = request.launcher.get();
-                                if (launcher == null || request.generation != sNeutralRecentsGeneration.get()) return;
-                                sNeutralRecentsLauncher = new java.lang.ref.WeakReference<>(launcher);
-                                sNeutralRecentsBitmap = image;
-                                log("recents neutral static wallpaper ready");
-                                refreshNeutralRecentsWallpaper();
-                            });
+                            publishNeutralRecentsWallpaper(request, image);
                         }
                     });
             XposedHelpers.findAndHookDeclaredMethod("com.android.launcher3.popup.PopupBlurHelper", cl,
@@ -1921,29 +1914,35 @@ public final class LauncherHooks {
                                         platform, "isDynamicBlurAvailable", launcher))) return;
                                 Bitmap input = (Bitmap) p.args[0];
                                 if (input == null || input.isRecycled()) return;
-                                Object owner = XposedHelpers.getObjectField(stockCallback, "this$0");
-                                // Null launcher also prevents a shared cache write if our callback hook is uninstalled.
-                                Object receiver = XposedHelpers.newInstance(callback,
-                                        new java.lang.ref.WeakReference<>(null), owner);
                                 Bitmap isolatedInput = input.copy(Bitmap.Config.ARGB_8888, false);
                                 if (isolatedInput == null) return;
                                 int generation = sNeutralRecentsGeneration.incrementAndGet();
-                                sNeutralRecentsRequests.put(receiver,
-                                        new NeutralRecentsRequest(launcher, generation, isolatedInput));
+                                NeutralRecentsRequest request =
+                                        new NeutralRecentsRequest(launcher, generation, isolatedInput);
                                 new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
                                     if (generation != sNeutralRecentsGeneration.get()) return;
                                     sNeutralRecentsBitmap = null;
                                     refreshNeutralRecentsWallpaper();
                                 });
-                                // Scale the stock renderer radius; do not fade to the gray bitmap.
                                 int strength = Math.max(0, Math.min(100,
                                         readInt("recents_static_blur_strength_percent", 100)));
+                                // The source is already cropped to Launcher bounds. At zero,
+                                // use it directly, without the OEM renderer's mirrored padding.
+                                if (strength == 0) {
+                                    publishNeutralRecentsWallpaper(request, isolatedInput);
+                                    return;
+                                }
                                 float radius = ((Number) p.args[1]).floatValue() * strength / 100f;
-                                // For this overload, -1 skips EffectRenderer.setBlendMode.
+                                Object owner = XposedHelpers.getObjectField(stockCallback, "this$0");
+                                Object receiver = XposedHelpers.newInstance(callback,
+                                        new java.lang.ref.WeakReference<>(null), owner);
+                                sNeutralRecentsRequests.put(receiver, request);
+                                // -1 skips the color blend; 1f avoids reflected borders from
+                                // applying the OEM zoom-out to an already cropped source.
                                 XposedHelpers.callMethod(p.thisObject, "blurBitmap",
                                         new Class<?>[]{Bitmap.class, float.class, Context.class, callbackBase,
                                                 int.class, Color.class, Color.class, float.class},
-                                        isolatedInput, radius, launcher, receiver, -1, p.args[5], p.args[6], p.args[7]);
+                                        isolatedInput, radius, launcher, receiver, -1, p.args[5], p.args[6], 1f);
                             } catch (Throwable t) {
                                 log("recents neutral static wallpaper generation failed: " + t);
                             }
@@ -1966,6 +1965,45 @@ public final class LauncherHooks {
         } catch (Throwable t) {
             log("HOOK FAIL launcher neutral recents gesture background: " + t);
         }
+        try {
+            Class<?> activity = XposedHelpers.findClass(
+                    "com.android.launcher3.statemanager.StatefulActivity", cl);
+            XposedHelpers.findAndHookDeclaredMethod(
+                    "com.android.quickstep.AppToOverviewAnimationProvider", cl,
+                    "onActivityReady", activity, Boolean.class, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam p) {
+                            // Three-button app-to-overview builds a remote animation before
+                            // the Launcher state transition callback can run.
+                            if (p.args[0] != null && p.args[0] == sNeutralRecentsLauncher.get()) {
+                                beginNeutralRecentsWallpaper();
+                            }
+                        }
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam p) {
+                            if (p.args[0] != null && p.args[0] == sNeutralRecentsLauncher.get()
+                                    && (p.hasThrowable() || Boolean.FALSE.equals(p.getResult()))
+                                    && !isLauncherInOverview(p.args[0], cl)) {
+                                endNeutralRecentsWallpaper();
+                            }
+                        }
+                    });
+            log("HOOK OK launcher neutral three-button recents background");
+        } catch (Throwable t) {
+            log("HOOK FAIL launcher neutral three-button recents background: " + t);
+        }
+    }
+
+    private static void publishNeutralRecentsWallpaper(NeutralRecentsRequest request, Bitmap image) {
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            Context launcher = request.launcher.get();
+            if (launcher == null || image.isRecycled()
+                    || request.generation != sNeutralRecentsGeneration.get()) return;
+            sNeutralRecentsLauncher = new java.lang.ref.WeakReference<>(launcher);
+            sNeutralRecentsBitmap = image;
+            log("recents neutral static wallpaper ready");
+            refreshNeutralRecentsWallpaper();
+        });
     }
 
     private static void beginNeutralRecentsWallpaper() {
