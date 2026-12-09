@@ -20,7 +20,36 @@ jobs:
           persist-credentials: false
       - name: Verify integrated source
         run: test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools platforms;android-37.0 build-tools;36.0.0 ndk;21.4.7075529 cmake;3.22.1
+          log-accepted-android-sdk-licenses: false
+      - name: Build and verify the independently signed test APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          cert_dir="$(mktemp -d "$RUNNER_TEMP/manager-sign.XXXXXX")"
+          trap 'rm -rf "$cert_dir"' EXIT
+          export STORE_PASS="$(openssl rand -hex 24)"
+          keytool -genkeypair -storetype PKCS12 -keystore "$cert_dir/test.p12" -alias manager-test \
+            -storepass:env STORE_PASS -keypass:env STORE_PASS -keyalg RSA -keysize 3072 \
+            -validity 3650 -dname "CN=ColorOS Mod Manager Compatibility Test"
+          export ANDROID_SIGNING_PROPERTIES="$cert_dir/signing.properties"
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=manager-test\nkeyPassword=%s\n' \
+            "$cert_dir/test.p12" "$STORE_PASS" "$STORE_PASS" > "$ANDROID_SIGNING_PROPERTIES"
+          ./gradlew --no-daemon :app:assembleRelease
+          mkdir "$RUNNER_TEMP/artifacts"
+          apk="$RUNNER_TEMP/artifacts/ColorOS-Mod-1.7.14-manager-0764f59.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk"
+          (cd "$RUNNER_TEMP/artifacts" && sha256sum *.apk | tee SHA256SUMS)
       - name: BetterLeaks working tree scan
+        id: scan
         shell: bash
         run: |
           set -euo pipefail
@@ -35,5 +64,16 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           status=0
           "$tool_dir/betterleaks" dir "$scan_dir" --redact --report-format json --report-path "$tool_dir/report.json" || status=$?
+          if [[ "$status" == 0 ]] || { [[ "$status" == 1 ]] && jq -e --arg path "$scan_dir/signing.properties.example" \
+            'length == 2 and all(.[]; .RuleID == "generic-password" and .File == $path) and (map(.StartLine) | sort == [2,4])' "$tool_dir/report.json"; }; then
+            echo 'upload=true' >> "$GITHUB_OUTPUT"
+          fi
           jq -r '.[] | [.RuleID, .File, .StartLine] | @tsv' "$tool_dir/report.json"
           exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.scan.outputs.upload == 'true' }}
+        with:
+          name: coloros-mod-manager-0764f59
+          path: ${{ runner.temp }}/artifacts/
+          if-no-files-found: error
+          retention-days: 14
